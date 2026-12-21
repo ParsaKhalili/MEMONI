@@ -1,0 +1,84 @@
+name: MEMONI 0.4.0 Windows preview
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/memoni-040-preview.yml']
+permissions: {}
+env:
+  BASE: https://memoni-studio.damplyric8.chatgpt.site/desktop
+  APP_HASH: 4e802f87ed191a772a73d1f0af59e7fcae66b139406d834cf73806c175c39f56
+  SOURCE_HASH: f1d5e44706362554c52144622d211bcead178d02c129945b1c9e0ca0cde569df
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fetch and verify the installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dest = [IO.File]::Create("$PWD/setup.exe")
+          try {
+            foreach ($i in 0..8) {
+              Invoke-WebRequest "$env:BASE/memoni-0.4.0.exe.part0$i" -OutFile part
+              $src = [IO.File]::OpenRead("$PWD/part")
+              try { $src.CopyTo($dest) } finally { $src.Dispose() }
+            }
+          } finally { $dest.Dispose() }
+          if ((Get-FileHash setup.exe).Hash -ne $env:APP_HASH) { throw 'Checksum mismatch' }
+      - name: Install, check desktop window and uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $appDir = "$env:LOCALAPPDATA\Programs\MEMONI"
+          $setup = Start-Process "$PWD\setup.exe" -ArgumentList '/S' -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw 'Install failed' }
+          if (!(Test-Path "$appDir\resources\app.asar")) { throw 'Missing app package' }
+          $app = Start-Process "$appDir\MEMONI.exe" -PassThru
+          for ($i=0; $i -lt 40; $i++) {
+            Start-Sleep 1
+            $app.Refresh()
+            if ($app.HasExited) { throw 'App quit at startup' }
+            if ($app.MainWindowHandle -ne 0 -and $app.Responding) { break }
+          }
+          if ($app.MainWindowHandle -eq 0 -or !$app.Responding) { throw 'No responsive window' }
+          Write-Host "Window ready: $($app.MainWindowTitle)"
+          $null = $app.CloseMainWindow()
+          if (!$app.WaitForExit(15000)) { throw 'Close failed' }
+          Start-Process "$appDir\Uninstall.exe" -ArgumentList '/S' -Wait
+          Start-Sleep 4
+          if (Test-Path "$appDir\MEMONI.exe") { throw 'Uninstall failed' }
+  preview:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 8
+    steps:
+      - name: Verify the exact release files on a fresh machine
+        run: |
+          set -euo pipefail
+          for i in {0..8}; do
+            curl -fsSL --retry 3 "$BASE/memoni-0.4.0.exe.part0$i" -o "part$i"
+          done
+          cat part[0-8] > MEMONI-Setup-0.4.0-BillingTest-x64.exe
+          curl -fsSL --retry 3 "$BASE/MEMONI-BillingTest-source.zip" -o MEMONI-BillingTest-source.zip
+          echo "$APP_HASH  MEMONI-Setup-0.4.0-BillingTest-x64.exe" > SHA256SUMS.txt
+          echo "$SOURCE_HASH  MEMONI-BillingTest-source.zip" >> SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+      - name: Publish preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'END'
+          **Windows 10/11 x64 · Unsigned preview · No real charges**
+
+          Download the installer under Assets. For the desktop source use **MEMONI-BillingTest-source.zip**. The automatic repository archives contain the earlier web project.
+
+          - Import selected context, keep an encrypted local vault and review what you copy into another chat.
+          - Try a temporary session for sample cards. In a persistent vault, open Settings → Open test store to simulate payment and license activation.
+          - Back up existing vaults before installing. JSON exports and copied text are unencrypted. No official AI service integration or automatic sync.
+
+          [Desktop guide](https://memoni-studio.damplyric8.chatgpt.site/desktop/) · [Privacy](https://memoni-studio.damplyric8.chatgpt.site/desktop/PRIVACY.txt) · [License](https://memoni-studio.damplyric8.chatgpt.site/desktop/LICENSE.txt)
+          END
+          gh release create v0.4.0-preview.1 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "MEMONI Desktop 0.4.0 · Windows Preview" --notes-file notes.md MEMONI-Setup-0.4.0-BillingTest-x64.exe MEMONI-BillingTest-source.zip SHA256SUMS.txt
